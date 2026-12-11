@@ -9,7 +9,7 @@
     <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
 
     <script>
-      // 終極防殘影綠幕 Shader (色度優勢演算法 + GPU 像素徹底剔除 discard)
+      // 防殘影綠幕 Shader (色度優勢演算法 + GPU 像素剔除 discard)
       AFRAME.registerShader('chromakey', {
         schema: {
           src: { type: 'map' }
@@ -61,7 +61,7 @@
         update: function (data) {
           if (this.material && this.material.uniforms) {
             const videoEl = typeof data.src === 'string' ? document.querySelector(data.src) : data.src;
-            if (this.videoTexture && this.videoTexture.image !== videoEl) {
+            if (videoEl && this.videoTexture && this.videoTexture.image !== videoEl) {
               this.videoTexture.dispose();
               this.videoTexture = new THREE.VideoTexture(videoEl);
               this.videoTexture.minFilter = THREE.LinearFilter;
@@ -84,11 +84,19 @@
             background: transparent;
         }
 
-        /* 凍結後的靜止照片層：位在 MindAR 鏡頭(-2)之上、WebGL AR 畫布之上層之下(-1) */
+        /* 明確鎖定圖層：MindAR 鏡頭(-2) < 靜止照片(1) < A-Frame 火柴人(2) */
         #frozen-bg-canvas {
             position: fixed;
             display: none;
-            z-index: -1;
+            z-index: 1;
+            pointer-events: none;
+        }
+
+        a-scene {
+            position: fixed;
+            top: 0; left: 0;
+            width: 100%; height: 100%;
+            z-index: 2;
             pointer-events: none;
         }
 
@@ -144,7 +152,7 @@
             transition: opacity 0.1s ease-out;
         }
 
-        /* 動畫結束後底部精簡操作列 */
+        /* 動畫結束後底部操作列 */
         #end-controls {
             position: fixed;
             bottom: 30px;
@@ -245,26 +253,25 @@
     <a-scene id="magic-scene" 
              mindar-image="imageTargetSrc: ./magic-cards.mind; maxTrack: 2; autoStart: false; uiLoading: no; uiScanning: no; filterMinCF:0.001; filterBeta: 0.01;" 
              color-space="sRGB" 
-             renderer="colorManagement: true; preserveDrawingBuffer: true;" 
+             renderer="colorManagement: true; preserveDrawingBuffer: true; alpha: true;" 
              vr-mode-ui="enabled: false" 
              device-orientation-permission-ui="enabled: false">
         
         <a-assets id="video-assets">
             <video id="vid-1" src="./stickman1.mp4" preload="auto" crossorigin="anonymous" playsinline webkit-playsinline muted></video>
             <video id="vid-2" src="./stickman2.mp4" preload="auto" crossorigin="anonymous" playsinline webkit-playsinline muted></video>
+            <video id="vid-3" src="./stickman3.mp4" preload="auto" crossorigin="anonymous" playsinline webkit-playsinline muted></video>
         </a-assets>
 
         <a-camera position="0 0 0" look-controls="enabled: false"></a-camera>
 
-        <!-- 目標 0 與目標 1：僅負責感應與抓取瞬間座標 -->
+        <!-- 目標 0 與目標 1：負責感應與取得瞬間座標 -->
         <a-entity id="joker-target" mindar-image-target="targetIndex: 0"></a-entity>
         <a-entity id="x-target" mindar-image-target="targetIndex: 1"></a-entity>
 
-        <!-- 獨立靜止錨點：脫離 MindAR 追蹤，拍照後永遠固定在牌面位置不抖動 -->
+        <!-- 獨立靜止錨點：脫離 MindAR 追蹤，拍照後固定在牌面位置不抖動 -->
         <a-entity id="frozen-card-anchor" visible="false">
-            <!-- 方向補正外框：確保火柴人永遠頭朝上 -->
             <a-entity id="upright-wrapper">
-                <!-- 空間位移容器 -->
                 <a-entity id="character-rig">
                     <a-plane id="stickman-plane"
                              material="shader: chromakey; src: #vid-1;"
@@ -281,20 +288,28 @@
         let isVibrationAllowed = false;
         let jokerFound = false;
         let xCardFound = false;
-        let isFrozen = false; // 是否已進入拍照靜止表演階段
+        let isFrozen = false;
+        let isWaitingMatrix = false;
 
+        // 三支動畫的專屬進場設定（可依每支影片實際內容微調起點與秒數）
         const animationLibrary = [
             {
-                id: 'vid-1', // X光機推車 (由左側走進來)
+                id: 'vid-1', // stickman1.mp4（預設從左側走入）
                 startPos: '-1.3 0 0.1',
                 startScale: '0.85 0.85 0.85',
                 dur: 4000
             },
             {
-                id: 'vid-2', // 跳傘空降 (由上方降落至牌心)
+                id: 'vid-2', // stickman2.mp4（預設從上方空降）
                 startPos: '0 1.4 0.35',
                 startScale: '0.7 0.7 0.7',
                 dur: 4500
+            },
+            {
+                id: 'vid-3', // stickman3.mp4（預設在牌心由小放大浮現）
+                startPos: '0 0 0.05',
+                startScale: '0.6 0.6 0.6',
+                dur: 1500
             }
         ];
 
@@ -330,10 +345,11 @@
             isVibrationAllowed = true;
             if (navigator.vibrate) navigator.vibrate(50); 
 
-            // 預先解鎖所有動畫影片
+            // 預先解鎖全部三支影片播放權限
             animationLibrary.forEach(item => {
                 const vid = document.getElementById(item.id);
                 if (vid) {
+                    vid.muted = true;
                     vid.play().then(() => {
                         vid.pause();
                         vid.currentTime = 0;
@@ -341,7 +357,6 @@
                 }
             });
 
-            // 原生啟動 MindAR，避免干擾 iOS Safari 鏡頭權限
             const sceneEl = document.querySelector('a-scene');
             sceneEl.systems["mindar-image-system"].start(); 
 
@@ -352,20 +367,53 @@
             const jokerTarget = document.getElementById('joker-target');
             const xTarget = document.getElementById('x-target');
 
-            jokerTarget.addEventListener("targetFound", () => { jokerFound = true; tryFreezeAndPerform(); });
+            jokerTarget.addEventListener("targetFound", () => { jokerFound = true; scheduleFreeze(); });
             jokerTarget.addEventListener("targetLost", () => { jokerFound = false; });
-            xTarget.addEventListener("targetFound", () => { xCardFound = true; tryFreezeAndPerform(); });
+            xTarget.addEventListener("targetFound", () => { xCardFound = true; scheduleFreeze(); });
             xTarget.addEventListener("targetLost", () => { xCardFound = false; });
         }
 
-        // 辨識成功：立即拍照、閃光、鎖定座標並於靜止畫面播放火柴人動畫
-        function tryFreezeAndPerform() {
-            if (!jokerFound || !xCardFound || isFrozen) return;
+        // 等待 MindAR 完成當前影格矩陣寫入，確認座標有效後再拍照凍結
+        function scheduleFreeze() {
+            if (!jokerFound || !xCardFound || isFrozen || isWaitingMatrix) return;
+            isWaitingMatrix = true;
+
+            let attempts = 0;
+            const xTarget = document.getElementById('x-target');
+
+            function waitForMatrix() {
+                if (!jokerFound || !xCardFound || isFrozen) {
+                    isWaitingMatrix = false;
+                    return;
+                }
+
+                xTarget.object3D.updateMatrixWorld(true);
+                const pos = new THREE.Vector3();
+                const quat = new THREE.Quaternion();
+                const scale = new THREE.Vector3();
+                xTarget.object3D.matrixWorld.decompose(pos, quat, scale);
+
+                // 確保已寫入有效座標（卡片必位於鏡頭前方，距離原點大於 0.01）
+                if (pos.lengthSq() > 0.001 && attempts >= 2) {
+                    isWaitingMatrix = false;
+                    freezeAndPerform(pos, quat, scale);
+                } else if (attempts < 30) {
+                    attempts++;
+                    requestAnimationFrame(waitForMatrix);
+                } else {
+                    isWaitingMatrix = false;
+                }
+            }
+
+            requestAnimationFrame(waitForMatrix);
+        }
+
+        function freezeAndPerform(pos, quat, scale) {
+            if (isFrozen) return;
             isFrozen = true;
 
             const arVideo = document.querySelector('video:not([id^="vid-"])');
             const frozenBgCanvas = document.getElementById('frozen-bg-canvas');
-            const xTarget = document.getElementById('x-target');
             const frozenAnchor = document.getElementById('frozen-card-anchor');
             const uprightWrapper = document.getElementById('upright-wrapper');
             const characterRig = document.getElementById('character-rig');
@@ -383,7 +431,7 @@
                 navigator.vibrate(120);
             }
 
-            // 2. 擷取當下鏡頭畫面至靜止背景畫布（與原鏡頭像素 1:1 對齊）
+            // 2. 擷取當下鏡頭畫面至靜止背景畫布
             if (arVideo && arVideo.videoWidth > 0) {
                 const rect = arVideo.getBoundingClientRect();
                 frozenRect = rect;
@@ -399,23 +447,19 @@
                 frozenBgCanvas.style.display = 'block';
             }
 
-            // 3. 複製此刻牌堆的 3D 世界座標到獨立靜止錨點（之後手怎麼晃都不會動）
-            xTarget.object3D.updateMatrixWorld(true);
-            const pos = new THREE.Vector3();
-            const quat = new THREE.Quaternion();
-            const scale = new THREE.Vector3();
-            xTarget.object3D.matrixWorld.decompose(pos, quat, scale);
-
+            // 3. 套用有效 3D 牌面座標至獨立靜止錨點
             frozenAnchor.object3D.position.copy(pos);
             frozenAnchor.object3D.quaternion.copy(quat);
             frozenAnchor.object3D.scale.copy(scale);
+            frozenAnchor.object3D.updateMatrix();
+            frozenAnchor.object3D.updateMatrixWorld(true);
 
-            // 4. 一次性校正上下正反面，避免對稱牌背導致倒立
+            // 4. 一次性校正上下正反面，防止對稱牌背倒立
             const cardUp = new THREE.Vector3(0, 1, 0).applyQuaternion(quat);
             const isFlipped = cardUp.y < 0;
             uprightWrapper.setAttribute('rotation', isFlipped ? '0 0 180' : '0 0 0');
 
-            // 5. 隨機挑選動畫，並在閃光稍微退去（200ms）後讓火柴人進場
+            // 5. 隨機挑選影片並設定進場起點
             currentConfig = getRandomConfig();
             const activeVideo = document.getElementById(currentConfig.id);
 
@@ -427,8 +471,8 @@
             stickmanPlane.setAttribute('material', 'src', '#' + currentConfig.id);
             frozenAnchor.setAttribute('visible', 'true');
 
+            // 6. 閃光退去後開始播放火柴人進場動畫
             setTimeout(() => {
-                // 啟動空間位移至牌心
                 characterRig.setAttribute('animation__move', {
                     property: 'position',
                     to: '0 0 0.05',
@@ -442,7 +486,6 @@
                     easing: 'easeOutQuad'
                 });
 
-                // 監聽播放進度：結尾前 0.12 秒定格在最後一幀，並顯示底部操作列
                 const finishAnimation = () => {
                     activeVideo.ontimeupdate = null;
                     activeVideo.onended = null;
@@ -461,11 +504,10 @@
                 activeVideo.onended = finishAnimation;
 
                 activeVideo.currentTime = 0;
-                activeVideo.play();
+                activeVideo.play().catch(err => console.warn("Play error:", err));
             }, 200);
         }
 
-        // 合成靜止照片 + 定格火柴人，供觀眾長按儲存
         function openSaveModal() {
             const sceneEl = document.querySelector('a-scene');
             const frozenBgCanvas = document.getElementById('frozen-bg-canvas');
@@ -483,7 +525,6 @@
             exportCanvas.width = webglCanvas.width;
             exportCanvas.height = webglCanvas.height;
 
-            // 1. 依實際畫面裁切比例繪製靜止照片底圖
             ctx.drawImage(
                 frozenBgCanvas,
                 frozenRect.left * dpr,
@@ -491,8 +532,6 @@
                 frozenRect.width * dpr,
                 frozenRect.height * dpr
             );
-
-            // 2. 疊上定格的 WebGL 火柴人
             ctx.drawImage(webglCanvas, 0, 0, exportCanvas.width, exportCanvas.height);
 
             document.getElementById('captured-image').src = exportCanvas.toDataURL('image/jpeg', 0.95);
@@ -503,7 +542,6 @@
             document.getElementById('photo-modal').style.display = 'none';
         }
 
-        // 解除凍結，回到即時透視鏡頭進行下一輪
         function resetMagic() {
             document.getElementById('end-controls').style.display = 'none';
             document.getElementById('photo-modal').style.display = 'none';
@@ -520,7 +558,6 @@
                 }
             }
 
-            // 延遲 1 秒再開放辨識，避免按鈕一按馬上又對到桌上的牌觸發
             setTimeout(() => {
                 isFrozen = false;
             }, 1000);

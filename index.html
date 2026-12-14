@@ -226,7 +226,8 @@
         <div id="qrcode-container">
             <div id="qrcode"></div>
         </div>
-        <button class="start-btn" onclick="startMagic()">啟動數位透視眼</button>
+        <button class="start-btn" id="start-btn" onclick="startMagic()">啟動數位透視眼</button>
+        <p id="start-status" style="margin-top: 15px; color: #ffb74d; font-size: 14px; line-height: 1.6; max-width: 320px; display: none;"></p>
     </div>
 
     <div id="flash-bang"></div>
@@ -258,9 +259,9 @@
              device-orientation-permission-ui="enabled: false">
         
         <a-assets id="video-assets">
-            <video id="vid-1" src="./stickman1.mp4" preload="auto" crossorigin="anonymous" playsinline webkit-playsinline muted></video>
-            <video id="vid-2" src="./stickman2.mp4" preload="auto" crossorigin="anonymous" playsinline webkit-playsinline muted></video>
-            <video id="vid-3" src="./stickman3.mp4" preload="auto" crossorigin="anonymous" playsinline webkit-playsinline muted></video>
+            <video id="vid-1" src="./stickman1.mp4" preload="metadata" crossorigin="anonymous" playsinline webkit-playsinline muted></video>
+            <video id="vid-2" src="./stickman2.mp4" preload="metadata" crossorigin="anonymous" playsinline webkit-playsinline muted></video>
+            <video id="vid-3" src="./stickman3.mp4" preload="metadata" crossorigin="anonymous" playsinline webkit-playsinline muted></video>
         </a-assets>
 
         <a-camera position="0 0 0" look-controls="enabled: false"></a-camera>
@@ -340,10 +341,59 @@
             return animationLibrary[nextIndex];
         }
 
-        function startMagic() {
-            document.getElementById('overlay').style.display = 'none';
+        let isStarting = false;
+        let magicLogicInited = false;
+
+        function setStartStatus(msg) {
+            const el = document.getElementById('start-status');
+            if (!el) return;
+            el.textContent = msg || '';
+            el.style.display = msg ? 'block' : 'none';
+        }
+
+        function failStart(msg) {
+            isStarting = false;
+            document.getElementById('overlay').style.display = 'flex';
+            const btn = document.getElementById('start-btn');
+            if (btn) { btn.disabled = false; btn.textContent = '再次啟動'; }
+            setStartStatus(msg);
+        }
+
+        async function startMagic() {
+            if (isStarting) return;
+            isStarting = true;
+            const btn = document.getElementById('start-btn');
+            if (btn) { btn.disabled = true; btn.textContent = '啟動中…'; }
+            setStartStatus('');
+
+            // 相機需要安全連線 (https) 與瀏覽器支援；LINE/FB 內建瀏覽器常直接擋相機
+            if (!window.isSecureContext || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+                failStart('這個瀏覽器無法開啟相機。請改用 Safari 或 Chrome 開啟這個網頁（不要在 LINE / Facebook 裡面直接開），再按一次啟動。');
+                return;
+            }
+
+            // 在使用者點擊的當下先明確請求相機權限，確保跳出權限詢問；
+            // 取得後立刻釋放，MindAR 啟動時會再開啟（權限已給，不會重複詢問）
+            try {
+                const stream = await navigator.mediaDevices.getUserMedia({
+                    video: { facingMode: 'environment' },
+                    audio: false
+                });
+                stream.getTracks().forEach(t => t.stop());
+            } catch (err) {
+                const name = err && err.name ? err.name : '';
+                if (name === 'NotAllowedError' || name === 'SecurityError') {
+                    failStart('相機權限被拒絕了。請在瀏覽器設定裡允許這個網站使用相機，再按一次啟動。');
+                } else if (name === 'NotFoundError' || name === 'OverconstrainedError') {
+                    failStart('找不到可用的相機，請確認裝置有後鏡頭後再試一次。');
+                } else {
+                    failStart('相機開啟失敗（' + (name || '未知錯誤') + '），請再按一次啟動，或改用 Safari / Chrome 開啟。');
+                }
+                return;
+            }
+
             isVibrationAllowed = true;
-            if (navigator.vibrate) navigator.vibrate(50); 
+            if (navigator.vibrate) navigator.vibrate(50);
 
             // 預先解鎖全部三支影片播放權限
             animationLibrary.forEach(item => {
@@ -358,9 +408,53 @@
             });
 
             const sceneEl = document.querySelector('a-scene');
-            sceneEl.systems["mindar-image-system"].start(); 
 
-            initMagicLogic();
+            const doStart = () => {
+                const system = sceneEl.systems && sceneEl.systems["mindar-image-system"];
+                if (!system) {
+                    failStart('AR 模組還沒載入完成，請等幾秒再按一次啟動。');
+                    return;
+                }
+                // MindAR 啟動成功才藏起起始畫面；失敗就顯示原因並可重試
+                const onReady = () => {
+                    cleanup();
+                    isStarting = false;
+                    document.getElementById('overlay').style.display = 'none';
+                };
+                const onError = () => {
+                    cleanup();
+                    failStart('相機啟動失敗，請確認已允許相機權限，再按一次啟動；若在 LINE / Facebook 裡開啟，請改用 Safari / Chrome。');
+                };
+                const cleanup = () => {
+                    sceneEl.removeEventListener('arReady', onReady);
+                    sceneEl.removeEventListener('arError', onError);
+                };
+                sceneEl.addEventListener('arReady', onReady);
+                sceneEl.addEventListener('arError', onError);
+                try {
+                    system.start();
+                } catch (err) {
+                    cleanup();
+                    failStart('相機啟動失敗，請再按一次啟動。');
+                    return;
+                }
+                if (!magicLogicInited) {
+                    magicLogicInited = true;
+                    initMagicLogic();
+                }
+            };
+
+            // 等 A-Frame 場景載入完成才啟動，避免系統還沒註冊就呼叫
+            if (sceneEl.hasLoaded) {
+                doStart();
+            } else {
+                sceneEl.addEventListener('loaded', doStart, { once: true });
+                setTimeout(() => {
+                    if (isStarting && !sceneEl.hasLoaded) {
+                        failStart('載入時間太久，請確認網路後重新整理頁面再試。');
+                    }
+                }, 20000);
+            }
         }
 
         function initMagicLogic() {

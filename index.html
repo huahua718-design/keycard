@@ -292,26 +292,13 @@
         let isFrozen = false;
         let isWaitingMatrix = false;
 
-        // 三支動畫的專屬進場設定（可依每支影片實際內容微調起點與秒數）
+        // 三支動畫固定在牌面位置播放：不移動、不縮放整個影片平面，
+        // 進場動作（走入、降落、浮現）全部由影片本身完成，
+        // 這樣火焰、H 標等目的地元素從第一格就固定在原地。
         const animationLibrary = [
-            {
-                id: 'vid-1', // stickman1.mp4（預設從左側走入）
-                startPos: '-1.3 0 0.1',
-                startScale: '0.85 0.85 0.85',
-                dur: 4000
-            },
-            {
-                id: 'vid-2', // stickman2.mp4（預設從上方空降）
-                startPos: '0 1.4 0.35',
-                startScale: '0.7 0.7 0.7',
-                dur: 4500
-            },
-            {
-                id: 'vid-3', // stickman3.mp4（預設在牌心由小放大浮現）
-                startPos: '0 0 0.05',
-                startScale: '0.6 0.6 0.6',
-                dur: 1500
-            }
+            { id: 'vid-1', startPos: '0 0 0.05', startScale: '1 1 1', dur: 1 },
+            { id: 'vid-2', startPos: '0 0 0.05', startScale: '1 1 1', dur: 1 },
+            { id: 'vid-3', startPos: '0 0 0.05', startScale: '1 1 1', dur: 1 }
         ];
 
         let currentConfig = null;
